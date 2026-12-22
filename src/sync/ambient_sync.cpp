@@ -214,6 +214,7 @@ void joiner_thin(Ctx& c, const n::Vector3& host_pos, const n::Vector3& me) {
     // networked ped, or a player who has not been captured by make_ctx() yet.
     bool passengers = false;
     const auto seats = n::GetMaximumNumberOfPassengers(v);
+    if (seats > 8) continue; // unexpected native result: leave the car alone
     for (std::uint32_t seat = 0; seat < seats; ++seat)
       if (!n::IsCarPassengerSeatFree(v, seat)) { passengers = true; break; }
     if (passengers) continue;

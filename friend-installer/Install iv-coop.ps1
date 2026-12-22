@@ -1,4 +1,4 @@
-param([string]$GameDir = "", [switch]$AutoConfirm)
+param([string]$GameDir = "", [switch]$AutoConfirm, [string]$FusionZip = "", [string]$FusionAnswer = "")
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -6,6 +6,7 @@ $icoopHome = Split-Path -Parent $MyInvocation.MyCommand.Path
 $log = Join-Path $icoopHome 'INSTALL-LOG.txt'
 Start-Transcript -Path $log -Force | Out-Null
 $failed = $false
+$dlDir = $null
 
 function Msg($s) { Write-Host $s -ForegroundColor Cyan }
 function Get-IvcHash($p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
@@ -83,8 +84,12 @@ try {
 
   $dinput = Join-Path $game 'dinput8.dll'
   $ffasi = Join-Path (Join-Path $game 'plugins') 'GTAIV.EFLC.FusionFix.asi'
-  if (!(Test-Path -LiteralPath $dinput -PathType Leaf) -or !(Test-Path -LiteralPath $ffasi -PathType Leaf)) {
-    throw 'FusionFix is not installed in this GTA IV folder. Install FusionFix 5.1.2 first, then run setup again.'
+  $needFusion = $false
+  if (!(Test-Path -LiteralPath $dinput -PathType Leaf) -or !(Test-Path -LiteralPath $ffasi -PathType Leaf)) { $needFusion = $true }
+  if ($needFusion) {
+    Msg 'FusionFix 5.1.2 is needed and is not installed.'
+    if ($FusionAnswer -ne "") { $ans = $FusionAnswer } elseif ($AutoConfirm) { $ans = 'Y' } else { $ans = Read-Host 'Download and install FusionFix 5.1.2 now? (Y/N)' }
+    if ($ans -notmatch '^\s*[Yy]') { throw 'FusionFix is not installed. Setup stopped.' }
   }
 
   $probe = Join-Path $game ('.ivc-write-test-' + [guid]::NewGuid().ToString('N'))
@@ -94,6 +99,50 @@ try {
   New-Item -ItemType Directory -Path $backup -Force | Out-Null
   $manifest = Join-Path $backup 'manifest.txt'
   Set-Content -LiteralPath $manifest -Value 'iv-coop install backup' -Encoding ASCII
+
+  if ($needFusion) {
+    Msg 'STEP 0/2 - Install FusionFix 5.1.2.'
+    $ffurl = 'https://github.com/ThirteenAG/GTAIV.EFLC.FusionFix/releases/download/v5.1.2/GTAIV.EFLC.FusionFix.zip'
+    $ffHash = '138F4067A2D2F09DF2DF80C4378407AD7C742BE0E3B99F090633D50820BB2450'
+    $dlDir = Join-Path $icoopHome ('FusionFix-download-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
+    $ffzip = $FusionZip
+    if ($ffzip -ne "") {
+      if (!(Test-Path -LiteralPath $ffzip -PathType Leaf)) { throw 'FusionFix ZIP was not found.' }
+    } else {
+      $ffzip = Join-Path $dlDir 'GTAIV.EFLC.FusionFix.zip'
+      Msg 'Downloading FusionFix 5.1.2 (about 200 MB). This may take a few minutes.'
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      try {
+        Invoke-WebRequest -UseBasicParsing -Uri $ffurl -OutFile $ffzip -TimeoutSec 600
+      } catch {
+        Write-Warning ('Automatic download failed: ' + $_.Exception.Message)
+        try { Start-Process $ffurl } catch {}
+        $ffzip = Pick 'Select the official FusionFix 5.1.2 ZIP after downloading' 'ZIP archives|*.zip' $env:SystemRoot
+      }
+    }
+    Msg ('FusionFix archive SHA256: ' + (Get-IvcHash $ffzip))
+    if ((Get-IvcHash $ffzip) -ne $ffHash) {
+      try { Remove-Item -LiteralPath $ffzip -Force } catch {}
+      throw 'FusionFix ZIP SHA256 does not match the official v5.1.2 file. The download was deleted. Setup stopped.'
+    }
+    $unpack = Join-Path $dlDir 'unpack'
+    Expand-Archive -LiteralPath $ffzip -DestinationPath $unpack -Force
+    $ffroot = $unpack
+    if (!(Test-Path -LiteralPath (Join-Path $ffroot 'plugins\GTAIV.EFLC.FusionFix.asi') -PathType Leaf)) {
+      $cand = @(Get-ChildItem -LiteralPath $unpack -Recurse -Filter 'GTAIV.EFLC.FusionFix.asi' -File | Where-Object { $_.Directory.Name -ieq 'plugins' -and (Test-Path -LiteralPath (Join-Path $_.Directory.Parent.FullName 'dinput8.dll') -PathType Leaf) })
+      if ($cand.Count -lt 1) { throw 'FusionFix ZIP is missing plugins\GTAIV.EFLC.FusionFix.asi or dinput8.dll. Setup stopped.' }
+      $ffroot = $cand[0].Directory.Parent.FullName
+    }
+    foreach ($x in @(Get-ChildItem -LiteralPath $ffroot -Recurse -File)) {
+      $rel = $x.FullName.Substring($ffroot.Length).TrimStart('\')
+      InstallFile $x.FullName $rel
+    }
+    foreach ($rel in @('dinput8.dll', 'plugins\GTAIV.EFLC.FusionFix.asi')) {
+      if (!(Test-Path -LiteralPath (Join-Path $game $rel) -PathType Leaf)) { throw ('Required file missing after FusionFix install: ' + $rel) }
+    }
+    Msg 'PASS: FusionFix files installed and verified.'
+  }
 
   Msg 'STEP 1/2 - Turn Liberty City Together off and back up replaced files.'
   $lctNames = @()
@@ -129,6 +178,7 @@ try {
   Write-Host ('FAILED: ' + $_.Exception.Message) -ForegroundColor Red
   $failed = $true
 } finally {
+  if ($dlDir -and (Test-Path -LiteralPath $dlDir)) { try { Remove-Item -LiteralPath $dlDir -Recurse -Force } catch { Write-Warning ('Temp folder remains: ' + $dlDir) } }
   Write-Host ('Log: ' + $log)
   Stop-Transcript | Out-Null
 }

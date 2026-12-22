@@ -12,11 +12,16 @@ What to do
 2. Right-click the zip "iv-coop-install.zip" and click "Extract All".
 3. Open the new folder "iv-coop-install".
 4. Double-click "Install iv-coop.cmd".
-5. Read the window. It should say "Done!".
-6. Press any key to close the window.
-7. Start GTA IV from Steam.
-8. In game: open the phone > Multiplayer.
-   Press F10 to host. Press F11 to join a friend.
+5. A window asks for your GTA IV folder. Pick the folder that has GTAIV.exe
+   in it (it is normally named GTAIV). If it suggests a wrong folder, pick
+   the right one. Click OK.
+6. The window shows the folder and the game version.
+   Press Enter to install.
+7. Read the window. It should say "Done!".
+8. Press any key to close the window.
+9. Start GTA IV from Steam.
+10. In game: open the phone > Multiplayer.
+    Press F10 to host. Press F11 to join a friend.
 
 If Windows shows "Windows protected your PC"
 This can happen because the script is new and unsigned. It is not a virus report.
@@ -30,6 +35,7 @@ Choose "Windows Command Processor" or "Run". Do not choose a web browser.
 
 To turn Liberty City Together back on
 - Double-click "Undo GTA IV Co-op.cmd" in the same folder.
+- Pick your GTA IV folder when the window asks.
 - It puts your Liberty City Together files back and removes iv-coop.asi.
 
 Notes

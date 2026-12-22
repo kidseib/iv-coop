@@ -1,10 +1,11 @@
-param([string]$GameDir = "")
+param([string]$GameDir = "", [switch]$AutoConfirm)
 
 $ErrorActionPreference = "Stop"
 $ExpectedAsiHash = "08849F36876F720D765C55CE7B7A504B47046EC4AA43649160570F7457603F60"
 
-function Find-Gtaiv {
-  if ($GameDir -ne "") { return $GameDir }
+function Say([string]$text) { Write-Host $text }
+
+function Get-DetectedGtaiv {
   $roots = @()
   foreach ($k in @("HKLM:\SOFTWARE\WOW6432Node\Valve\Steam", "HKLM:\SOFTWARE\Valve\Steam", "HKCU:\Software\Valve\Steam")) {
     try {
@@ -27,16 +28,46 @@ function Find-Gtaiv {
       if (Test-Path (Join-Path $g "GTAIV.exe")) { return $g }
     }
   }
-  Add-Type -AssemblyName System.Windows.Forms
-  $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-  $dlg.Description = "Select your GTA IV folder (the one with GTAIV.exe inside)"
-  if ($dlg.ShowDialog() -ne "OK") { return "" }
-  $p = $dlg.SelectedPath
-  if ((Test-Path (Join-Path $p "GTAIV\GTAIV.exe")) -and -not (Test-Path (Join-Path $p "GTAIV.exe"))) { $p = Join-Path $p "GTAIV" }
-  return $p
+  return ""
 }
 
-function Say([string]$text) { Write-Host $text }
+function Get-PreFill([string]$here, [string]$detected) {
+  $last = Join-Path $here "last-folder.txt"
+  if (Test-Path $last) {
+    $p = (Get-Content -LiteralPath $last -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($p -and (Test-Path $p)) { return $p }
+  }
+  if ($detected -and (Test-Path $detected)) { return $detected }
+  try {
+    $dl = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads").Self.Path
+    if ($dl -and (Test-Path $dl)) { return $dl }
+  } catch {}
+  return [Environment]::GetFolderPath("MyDocuments")
+}
+
+# Always asks the user. Returns the chosen GTAIV folder, or "" if cancelled.
+function Choose-GameFolder([string]$here) {
+  $prefill = Get-PreFill $here (Get-DetectedGtaiv)
+  Add-Type -AssemblyName System.Windows.Forms
+  while ($true) {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = "Select your GTA IV folder (the folder with GTAIV.exe inside)"
+    $dlg.SelectedPath = $prefill
+    if ($dlg.ShowDialog() -ne "OK") { return "" }
+    $p = $dlg.SelectedPath
+    if (Test-Path (Join-Path $p "GTAIV.exe")) { return $p }
+    if (Test-Path (Join-Path $p "GTAIV\GTAIV.exe")) { return (Join-Path $p "GTAIV") }
+    Say "GTAIV.exe is not in that folder. Pick the folder again, or pick GTAIV.exe itself in the next window."
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+    $ofd.Title = "Pick GTAIV.exe"
+    $ofd.Filter = "GTAIV.exe|GTAIV.exe|All files|*.*"
+    $ofd.InitialDirectory = $p
+    if ($ofd.ShowDialog() -ne "OK") { return "" }
+    if (Test-Path $ofd.FileName) { return (Split-Path $ofd.FileName -Parent) }
+    Say "GTAIV.exe is not in that folder. Pick again."
+    $prefill = $p
+  }
+}
 
 try {
   $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -45,12 +76,30 @@ try {
   $srcHash = (Get-FileHash -LiteralPath $srcAsi -Algorithm SHA256).Hash
   if ($srcHash -ne $ExpectedAsiHash) { throw "iv-coop.asi in this folder is not the expected file (hash mismatch). Download the zip again." }
 
-  $game = Find-Gtaiv
-  if (-not $game -or -not (Test-Path (Join-Path $game "GTAIV.exe"))) { throw "GTA IV folder not found." }
-  Say "Game folder: $game"
+  if ($GameDir -ne "") {
+    $game = $GameDir
+    if (-not (Test-Path (Join-Path $game "GTAIV.exe"))) { throw "GTAIV.exe is not in that folder. Pick the folder again." }
+  } else {
+    $game = Choose-GameFolder $here
+    if (-not $game) { Say ""; Say "Cancelled. Nothing was changed."; exit 0 }
+  }
 
   if (Get-Process -Name "GTAIV" -ErrorAction SilentlyContinue) {
     throw "GTA IV is running. Close the game, then run Install again."
+  }
+
+  # Show the chosen folder and the game version, and wait for Enter before changing anything.
+  $exe = Join-Path $game "GTAIV.exe"
+  $ver = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+  if (-not $ver) { $ver = "unknown" }
+  $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.Substring(0, 16)
+  Say ""
+  Say "Folder: $game"
+  Say "GTA IV game version: $ver"
+  if (-not $AutoConfirm) {
+    Say ""
+    Say "Press Enter to install. Close this window to stop."
+    [void](Read-Host)
   }
 
   # FusionFix must already be installed: it provides the ASI loader and is the mod's requirement.
@@ -58,6 +107,8 @@ try {
       -not (Test-Path (Join-Path $game "plugins\GTAIV.EFLC.FusionFix.asi"))) {
     throw "FusionFix is not installed in this GTA IV folder. Install FusionFix 5.1.2 first, then run this again."
   }
+
+  try { Set-Content -LiteralPath (Join-Path $here "last-folder.txt") -Value $game -Encoding UTF8 } catch {}
 
   $stamp = Get-Date -Format "yyyy-MM-dd_HHmmss"
   $backup = Join-Path $game ".iv-coop-install-backup\$stamp"

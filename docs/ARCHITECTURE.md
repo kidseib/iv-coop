@@ -283,20 +283,22 @@ docs/
   ownership/migration.
   - First slice built (`sync/ambient_sync`, 2026-10-27; compiled, not yet tested in game; session setting
     "Ambient sync", default Off):
-    - Host: every 0.7 s, per partner within 130 m, samples the overlap zone with
+    - Host (0.11.1 preview): every 0.35 s, per partner within 170 m, samples the overlap zone with
       `GET_RANDOM_CHAR_IN_AREA_OFFSET_NO_SAVE` / `GET_RANDOM_CAR_IN_SPHERE_NO_SAVE` and registers ordinary city
-      peds and driven cars within 60 m of the host and a partner (not missions, players, in-car peds, parked
+      peds and driven cars within 85 m of the host and a partner (not missions, players, in-car peds, parked
       cars, or already-networked ones). Caps: the host's Ambient sync level (0.10.0), Low/Mid/High/Max = 8/12/20/32
-      cars and 4 more peds (drivers included), 3 new per scan. Copies get the ped's real outfit from `ped_looks`
+      cars and 4/6/8/12 more peds (drivers included), 4 new groups per scan. Copies get the ped's real outfit from `ped_looks`
       like any networked ped. A car's
       driver is registered with it and always follows the car's sim owner (`evaluate_ownership`). Entities
       are released (`EntitySync::host_release`: clients delete copies, the host copy wakes up, then
-      `MARK_*_AS_NO_LONGER_NEEDED`) when fewer than two players are within 90 m or the entity vanished.
+      `MARK_*_AS_NO_LONGER_NEEDED`) when the host or all partners are outside 110 m or the entity vanished. Vehicle ownership moves before its seated NPCs in the same evaluation pass.
     - Ambient ids carry bit 23 (`EntitySync::is_ambient`), so every machine knows which entities are ambient
       without a protocol change: they stream at `ambient_send_hz` (10) with a 50 ms deeper jitter buffer.
-    - Joiner: while the host is within 100 m (off at 130 m, no wanted level) density multipliers drop to 0.3
-      and off-screen unowned peds/cars in the overlap zone are deleted (3 per scan; never mission entities,
-      networked copies or player-occupied cars). Density is restored when apart, off, or the session ends.
+    - Joiner: while the host is within 125 m (off at 150 m), density multipliers drop to 0.30/0.20/0.10/0.05
+      based on the sharing level, refreshed every second or when the level changes. At zero wanted level,
+      off-screen unowned peds/cars in the overlap zone are deleted (4 per scan; never mission entities,
+      networked copies, player-occupied cars or cars with passengers). Density is restored when apart, off,
+      or the session ends. These changes are opt-in and need a two-player performance and gameplay test.
     - A migrated ambient driver resumes with `TASK_CAR_DRIVE_WANDER`, a ped on foot with `TASK_WANDER_STANDARD`.
     - Left: verify in game (the area native's extents, density effect); ambient AI on followers is a placeholder (no flee/fight task forwarding); parked cars
       and passengers are not shared; thinning only deletes off-screen duplicates so a few doubles remain in

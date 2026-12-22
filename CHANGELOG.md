@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.1 (experimental shared-world preview)
+
+- Includes upstream post-0.11.0 vehicle-entry, message backlog, map blip and shared wanted-level fixes.
+- When Ambient sync is enabled, share traffic and walking NPCs across a wider area around the host and scan more often. High and Max leave less duplicate local traffic and reserve more pedestrian slots.
+- Cars and their NPC occupants change simulation owner in the same update. Host-owned traffic removed by the game is not respawned as a stale network copy.
+- Do not remove local cars that have passengers when thinning duplicate off-screen traffic.
+- Ambient sync stays opt-in. Parked cars, distant city population and independent police AI are not fully synchronized; this preview needs two-player testing.
+
 ## 0.11.0
 
 - **Invite friends through Steam:** while hosting, open the Steam overlay, right-click a friend and choose Invite to

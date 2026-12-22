@@ -224,14 +224,6 @@ void EntitySync::set_owner(Entity& e, std::uint8_t owner, std::uint8_t my_id) {
 
 void EntitySync::evaluate_ownership(const std::vector<PlayerPos>& players, std::uint8_t my_id, net::Session& net) {
   if (players.empty()) return;
-  // Ambient drivers (and any ped seated in a networked car) are simulated by whoever simulates the car.
-  for (auto& [id, e] : ents_) {
-    if (e.pinned || e.type != EntityType::Ped || !e.last.vehicle) continue;
-    const auto car = ents_.find(e.last.vehicle);
-    if (car == ents_.end() || car->second.sim_owner == e.sim_owner) continue;
-    set_owner(e, car->second.sim_owner, my_id);
-    net.send_game(encode_owner(e.id, e.sim_owner), true);
-  }
   for (auto& [id, e] : ents_) {
     if (e.pinned) continue; // mission entities stay with the host (its script drives them)
     if (e.type == EntityType::Ped && e.last.vehicle && ents_.contains(e.last.vehicle)) continue; // follows its car
@@ -253,6 +245,14 @@ void EntitySync::evaluate_ownership(const std::vector<PlayerPos>& players, std::
       set_owner(e, next, my_id);
       net.send_game(encode_owner(e.id, next), true);
     }
+  }
+  // Move cars first, then their occupants, so they agree on the owner in the same pass.
+  for (auto& [id, e] : ents_) {
+    if (e.pinned || e.type != EntityType::Ped || !e.last.vehicle) continue;
+    const auto car = ents_.find(e.last.vehicle);
+    if (car == ents_.end() || car->second.sim_owner == e.sim_owner) continue;
+    set_owner(e, car->second.sim_owner, my_id);
+    net.send_game(encode_owner(e.id, e.sim_owner), true);
   }
 }
 
@@ -504,13 +504,13 @@ void EntitySync::tick(std::uint32_t now_ms, std::uint8_t my_id, bool hosting, co
   }
 
   // Host: a pinned (script-created) entity whose handle vanished was removed by the game or
-  // its script without a release we saw. Respawning it would create a duplicate the script
-  // doesn't know about, so remove it from the network instead.
+  // its script without a release we saw. Likewise, a host-owned ambient entity may be
+  // culled by the engine. Remove it everywhere instead of resurrecting a stale copy.
   if (hosting) {
     for (auto it = ents_.begin(); it != ents_.end();) {
       Entity& e = it->second;
-      if (e.pinned && e.handle && !exists(e.type, e.handle)) {
-        log::info("Entity {}: host's script entity is gone; removing it everywhere", it->first);
+      if ((e.pinned || (is_ambient(e.id) && e.sim_owner == my_id)) && e.handle && !exists(e.type, e.handle)) {
+        log::info("Entity {}: host's authoritative entity is gone; removing it everywhere", it->first);
         net.send_game(encode_delete(it->first), true);
         it = ents_.erase(it);
       } else {

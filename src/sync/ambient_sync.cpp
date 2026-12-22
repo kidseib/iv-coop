@@ -12,17 +12,22 @@ namespace ivc::sync::ambient {
 namespace n = natives;
 namespace {
 
-constexpr float kRegisterM = 60.0f;    // an entity must be this close to the host and to a partner
-constexpr float kReleaseM = 90.0f;     // ...and is released once fewer than two players are within this
-constexpr float kPartnerMaxM = 130.0f; // partners further apart than this share no zone
-constexpr std::uint32_t kScanMs = 700;
-constexpr int kMaxNewPerScan = 3;
-constexpr int kPedTries = 4, kCarTries = 3;
+constexpr float kRegisterM = 85.0f;    // an entity must be this close to the host and to a partner
+constexpr float kReleaseM = 110.0f;    // keep the overlap stable as players move
+constexpr float kPartnerMaxM = 170.0f; // two registration radii
+constexpr std::uint32_t kScanMs = 350;
+constexpr int kMaxNewPerScan = 4;
+constexpr int kPedTries = 8, kCarTries = 6;
 
 // Joiner thinning.
-constexpr float kThinOnM = 100.0f, kThinOffM = 130.0f; // host this close: thin our own population
-constexpr float kThinDensity = 0.3f;
-constexpr int kMaxDeletesPerScan = 3;
+constexpr float kThinOnM = 125.0f, kThinOffM = 150.0f; // host this close: thin our own population
+constexpr int kMaxDeletesPerScan = 4;
+float thin_density() {
+  // At higher sharing levels the host supplies more of the visible population.
+  constexpr float kDensity[] = {0.30f, 0.20f, 0.10f, 0.05f};
+  const auto level = std::clamp<int>(session_settings::current().ambient_level, 1, 4);
+  return kDensity[level - 1];
+}
 
 constexpr std::uint32_t kGetRandomCharInAreaOffsetNoSave = 0x6ED17CF8, kGetRandomCarInSphereNoSave = 0x0A7E36E5,
                         kIsPedAMissionPed = 0x05801768, kIsCarAMissionCar = 0x7A422E14,
@@ -41,6 +46,7 @@ std::map<std::uint32_t, Tracked> g_tracked; // host: ambient entities we registe
 std::uint32_t g_last_scan = 0;
 bool g_thinning = false;
 std::uint32_t g_last_density = 0;
+float g_applied_density = -1.0f;
 
 float dist(const n::Vector3& a, const n::Vector3& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
 
@@ -135,9 +141,13 @@ void host_scan(Ctx& c, std::uint8_t my_id, net::Session& net) {
     if (s == st.end() || !c.ents.handle_for_id(it->first)) {
       why = "gone";
     } else {
-      int near_players = 0;
-      for (const PlayerPos& p : c.players) near_players += dist({s->second.x, s->second.y, s->second.z}, p.pos) < kReleaseM;
-      if (near_players < 2) why = "no longer near two players";
+      const n::Vector3 at{s->second.x, s->second.y, s->second.z};
+      bool partner_near = false;
+      for (const PlayerPos& p : c.players)
+        if (p.id != my_id && dist(at, p.pos) < kReleaseM) partner_near = true;
+      // Discovery is centered on the host. Do not retain entities indefinitely just
+      // because two remote players are nearby after the host has left the zone.
+      if (dist(at, host->pos) >= kReleaseM || !partner_near) why = "outside host overlap";
     }
     if (why) {
       if (s != st.end()) release(c, net, it->first, it->second, why);
@@ -200,9 +210,17 @@ void joiner_thin(Ctx& c, const n::Vector3& host_pos, const n::Vector3& me) {
   for (int i = 0; i < kCarTries && deleted < kMaxDeletesPerScan; ++i) {
     n::Vehicle v = random_car(mid, kRegisterM + 20.0f);
     if (!free_car(c, v) || !in_zone(n::GetCarCoordinates(v)) || n::invoke<bool>(kIsCarOnScreen, v)) continue;
+    // Never remove an occupied passenger seat: it may contain a mission actor, a
+    // networked ped, or a player who has not been captured by make_ctx() yet.
+    bool passengers = false;
+    const auto seats = n::GetMaximumNumberOfPassengers(v);
+    if (seats > 8) continue; // unexpected native result: leave the car alone
+    for (std::uint32_t seat = 0; seat < seats; ++seat)
+      if (!n::IsCarPassengerSeatFree(v, seat)) { passengers = true; break; }
+    if (passengers) continue;
     n::Ped driver = n::GetDriverOfCar(v);
     if (driver && n::DoesCharExist(driver)) {
-      if (c.player_peds.contains(driver) || n::invoke<bool>(kIsPedAMissionPed, driver) || c.ents.id_for_handle(driver)) continue;
+      if (!free_ped(c, driver)) continue;
       n::DeleteChar(driver);
     }
     n::DeleteCar(v);
@@ -225,11 +243,13 @@ void tick(std::uint32_t now_ms, bool in_session, bool hosting, bool enabled, std
   if (!in_session) { // EntitySync::clear() has dealt with the entities
     g_tracked.clear();
     if (g_thinning) set_density(1.0f), g_thinning = false;
+    g_applied_density = -1.0f;
     return;
   }
   Ctx c = make_ctx(ents, players);
   if (hosting) {
     if (g_thinning) set_density(1.0f), g_thinning = false;
+    g_applied_density = -1.0f;
     if (!enabled) {
       if (!g_tracked.empty()) release_all(c, net);
       return;
@@ -252,13 +272,18 @@ void tick(std::uint32_t now_ms, bool in_session, bool hosting, bool enabled, std
   if (want != g_thinning) {
     g_thinning = want;
     g_last_density = 0;
+    g_applied_density = -1.0f;
     if (!want) set_density(1.0f);
     log::info("Ambient: {} local population near the host", want ? "thinning" : "restored");
   }
   if (!want) return;
-  if (now_ms - g_last_density >= 3000) { // scripts may reset the multipliers; keep ours
+  const float density = thin_density();
+  if (g_applied_density != density || now_ms - g_last_density >= 1000) {
+    // Apply immediately on entering the overlap or changing the host's setting.
+    // Scripts can reset these multipliers, so refresh periodically.
     g_last_density = now_ms;
-    set_density(kThinDensity);
+    g_applied_density = density;
+    set_density(density);
   }
   if (now_ms - g_last_scan >= kScanMs) {
     g_last_scan = now_ms;

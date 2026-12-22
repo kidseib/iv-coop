@@ -40,13 +40,17 @@ constexpr std::uint8_t kMsg = 44;
 const Settings& current();
 inline bool targeting_allowed() { return current().friendly_fire == FriendlyFire::On; }
 inline bool damage_allowed() { return current().friendly_fire != FriendlyFire::Off; }
-// Ambient sync's budget: shared cars (Low 8, Mid 12, High 20, Max 32), and peds (drivers included) four more.
+// Ambient sync's budget: shared cars (Low 8, Mid 12, High 20, Max 32), and extra pedestrians (drivers included in the total).
 inline std::size_t ambient_cars() {
   constexpr std::size_t kCars[] = {8, 12, 20, 32};
   const std::uint8_t l = current().ambient_level;
   return kCars[l >= 1 && l <= 4 ? l - 1 : 1];
 }
-inline std::size_t ambient_peds() { return ambient_cars() + 4; }
+inline std::size_t ambient_peds() {
+  constexpr std::size_t kExtraPeds[] = {4, 6, 8, 12};
+  const std::uint8_t l = current().ambient_level;
+  return ambient_cars() + kExtraPeds[l >= 1 && l <= 4 ? l - 1 : 1];
+}
 
 // Loads our own settings (iv-coop.ini [Session]). Once, at startup.
 void load(const std::filesystem::path& ini);

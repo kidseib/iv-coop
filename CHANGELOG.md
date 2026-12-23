@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Story text no longer floods the connection:** missions that print a message every frame (seen in The Ballad of Gay Tony) sent about 250 copies a second to friends and could freeze their game. Identical text is now sent once, a changing line at most ten times a second, and all story text at most 60 a second. Clear messages always go through.
+
 ## 0.11.0
 
 - **Invite friends through Steam:** while hosting, open the Steam overlay, right-click a friend and choose Invite to

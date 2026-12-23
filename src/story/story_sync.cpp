@@ -7,6 +7,7 @@
 #include <optional>
 #include <map>
 #include <set>
+#include <tuple>
 #include <variant>
 
 #include "core/log.h"
@@ -68,6 +69,19 @@ bool capture(const Call& c) { return g_hosting && g_cfg.replicate && is_story_sc
 
 void send(std::vector<std::uint8_t> bytes) { g_ops.push_back(SendOp{std::move(bytes)}); }
 
+// Story text can be printed every frame: TBoGT's mission scripts did, about 250 reliable messages a second, and the
+// backlog stalled the joiner's game. Identical repeats are resent at most every 500 ms and one key at most every
+// 100 ms (timer/counter prints still update), with a ceiling of 60 texts a second over all keys. Clear* always goes
+// through and resets the state.
+constexpr std::uint32_t kTextMinMs = 100, kTextRepeatMs = 500;
+constexpr std::size_t kTextBurst = 60; // per second, all keys
+struct LastText {
+  std::vector<std::uint8_t> bytes;
+  DWORD at = 0;
+};
+std::map<std::tuple<std::uint8_t, Key, Key>, LastText> g_last_text;
+std::deque<DWORD> g_text_times;
+
 void text(const Call& c, TextKind kind, int key_arg, int key2_arg, int number_arg, int time_arg, int flag_arg) {
   if (!capture(c)) return;
   Text t;
@@ -77,7 +91,20 @@ void text(const Call& c, TextKind kind, int key_arg, int key2_arg, int number_ar
   if (number_arg >= 0) t.number = c.arg<std::int32_t>(number_arg);
   if (time_arg >= 0) t.time_ms = c.arg<std::uint32_t>(time_arg);
   if (flag_arg >= 0) t.flag = static_cast<std::uint8_t>(c.arg<std::uint32_t>(flag_arg) != 0);
-  send(encode(t));
+  auto bytes = encode(t);
+  if (kind == TextKind::ClearPrints || kind == TextKind::ClearHelp || kind == TextKind::ClearThisPrint) {
+    g_last_text.clear();
+  } else {
+    const DWORD now = GetTickCount();
+    while (!g_text_times.empty() && now - g_text_times.front() >= 1000) g_text_times.pop_front();
+    if (g_text_times.size() >= kTextBurst) return;
+    auto& last = g_last_text[{static_cast<std::uint8_t>(kind), t.key, t.key2}];
+    const DWORD since = now - last.at;
+    if (last.at && since < (last.bytes == bytes ? kTextRepeatMs : kTextMinMs)) return;
+    last = {bytes, now};
+    g_text_times.push_back(now);
+  }
+  send(std::move(bytes));
   ++g_status.texts;
 }
 
@@ -554,6 +581,8 @@ void clear() {
   g_loading_slots.clear(), g_loaded_slots.clear(), g_held_texts.clear();
   g_host_blips.clear();
   g_host_text_blocks.clear();
+  g_last_text.clear();
+  g_text_times.clear();
   g_ops.clear();
   g_hosting = false;
 }
